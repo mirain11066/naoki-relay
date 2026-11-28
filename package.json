@@ -1,0 +1,1 @@
+{"dependencies":{"ws":"^8.18.0"},"description":"WebSocket relay server for Naoki's Adventure multi-versus (room-based message forwarding only)","engines":{"node":">=18"},"main":"server.js","name":"naoki-relay","private":true,"scripts":{"start":"node server.js","test":"node test-clients.js","test:match":"node test-matchmaking.js"},"version":"1.0.0"}

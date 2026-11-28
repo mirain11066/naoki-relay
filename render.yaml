@@ -1,0 +1,12 @@
+# Render 無料枠（Web Service / Free）用 Blueprint
+# 使い方: Render ダッシュボード → New → Blueprint → このリポジトリを指定
+services:
+  - type: web
+    name: naoki-relay
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
