@@ -25,6 +25,8 @@ const matchQueue = [];
 // パーティ用ランダムマッチ待機キュー（最大4人で1パーティを組む、対戦用とは分離）
 // ws._naoki.partySince にキュー入り時刻（ms）を保持する
 const partyQueue = [];
+// トレード用ランダムマッチ待機キュー（2人のみ、対戦・パーティ用とは分離）
+const tradeQueue = [];
 const PARTY_SIZE = 4;
 // パーティ成立の待ち時間：最初の待機者が入ってからこの時間が過ぎたら、2人以上でその人数で成立する
 const PARTY_WAIT_MS = parseInt(process.env.PARTY_WAIT_MS, 10) || 10000;
@@ -67,6 +69,8 @@ function removeFromQueue(ws) {
   if (i >= 0) matchQueue.splice(i, 1);
   const j = partyQueue.indexOf(ws);
   if (j >= 0) partyQueue.splice(j, 1);
+  const k = tradeQueue.indexOf(ws);
+  if (k >= 0) tradeQueue.splice(k, 1);
 }
 
 // ランダムマッチ: 待機キューに2人揃ったら自動で部屋を組んで双方へ通知する
@@ -129,10 +133,27 @@ function tryPartyMatch() {
 // 待ち時間によるパーティ成立を定期的に評価する
 setInterval(tryPartyMatch, 1000);
 
+// トレード用ランダムマッチ: 2人揃ったら即成立（対戦用キューとは混ざらない）
+function tryTradeMatch() {
+  for (let i = tradeQueue.length - 1; i >= 0; i--) {
+    if (tradeQueue[i].readyState !== tradeQueue[i].OPEN) tradeQueue.splice(i, 1);
+  }
+  if (tradeQueue.length < 2) return;
+  const a = tradeQueue.shift();
+  const b = tradeQueue.shift();
+  const room = 'auto-trade-' + (autoRoomSeq++) + '-' + Math.random().toString(36).slice(2, 8);
+  rooms.set(room, new Set([a, b]));
+  roomCaps.set(room, MAX_PER_ROOM);
+  a._naoki.room = room;
+  b._naoki.room = room;
+  send(a, { type: 'matched', mode: 'trade', room, peerId: a._naoki.id, opponent: b._naoki.id, host: true });
+  send(b, { type: 'matched', mode: 'trade', room, peerId: b._naoki.id, opponent: a._naoki.id, host: false });
+}
+
 const httpServer = http.createServer((req, res) => {
   if (req.method === 'GET' && (req.url === '/' || req.url === '/health')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, service: 'naoki-relay', rooms: rooms.size, queue: matchQueue.length, partyQueue: partyQueue.length }));
+    res.end(JSON.stringify({ ok: true, service: 'naoki-relay', rooms: rooms.size, queue: matchQueue.length, partyQueue: partyQueue.length, tradeQueue: tradeQueue.length }));
     return;
   }
   res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -235,6 +256,15 @@ wss.on('connection', (ws) => {
         send(ws, { type: 'queued_party', waiting: partyQueue.length, position: partyQueue.indexOf(ws) + 1 });
         notifyPartyWaiting();
         tryPartyMatch();
+        break;
+      }
+
+      case 'queue_trade': {
+        // トレード用ランダムマッチ待機キューへ入る（2人のみ、他のキューとは分離）
+        if (ws._naoki.room) { send(ws, { type: 'error', message: 'already in a room' }); return; }
+        if (!tradeQueue.includes(ws)) tradeQueue.push(ws);
+        send(ws, { type: 'queued_trade', position: tradeQueue.indexOf(ws) + 1 });
+        tryTradeMatch();
         break;
       }
 
