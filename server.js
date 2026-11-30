@@ -22,6 +22,12 @@ const rooms = new Map();
 const roomCaps = new Map();
 // ランダムマッチ待機キュー（接続中ソケットの配列、先入先出）
 const matchQueue = [];
+// パーティ用ランダムマッチ待機キュー（最大4人で1パーティを組む、対戦用とは分離）
+// ws._naoki.partySince にキュー入り時刻（ms）を保持する
+const partyQueue = [];
+const PARTY_SIZE = 4;
+// パーティ成立の待ち時間：最初の待機者が入ってからこの時間が過ぎたら、2人以上でその人数で成立する
+const PARTY_WAIT_MS = parseInt(process.env.PARTY_WAIT_MS, 10) || 10000;
 let autoRoomSeq = 1;
 // 各ソケットに付けるメタ情報
 // ws._naoki = { room: string|null, id: string }
@@ -59,6 +65,8 @@ function leaveRoom(ws, { notifySelf = false } = {}) {
 function removeFromQueue(ws) {
   const i = matchQueue.indexOf(ws);
   if (i >= 0) matchQueue.splice(i, 1);
+  const j = partyQueue.indexOf(ws);
+  if (j >= 0) partyQueue.splice(j, 1);
 }
 
 // ランダムマッチ: 待機キューに2人揃ったら自動で部屋を組んで双方へ通知する
@@ -80,10 +88,51 @@ function tryMatch() {
   }
 }
 
+// パーティ用ランダムマッチ: 最大4人で1パーティを組む
+// 4人揃ったら即成立。それ以外は、最初の待機者が入ってから PARTY_WAIT_MS 経過し
+// 2人以上いれば、その人数で成立する（1人だけなら待機継続）。
+function formParty(members) {
+  const room = 'auto-party-' + (autoRoomSeq++) + '-' + Math.random().toString(36).slice(2, 8);
+  rooms.set(room, new Set(members));
+  roomCaps.set(room, PARTY_SIZE);
+  const ids = members.map((m) => m._naoki.id);
+  members.forEach((m, i) => {
+    m._naoki.room = room;
+    m._naoki.partySince = null;
+    send(m, { type: 'matched', mode: 'party', room, peerId: m._naoki.id, members: ids, host: i === 0 });
+  });
+}
+
+function notifyPartyWaiting() {
+  partyQueue.forEach((m, i) => {
+    send(m, { type: 'party_waiting', waiting: partyQueue.length, position: i + 1 });
+  });
+}
+
+function tryPartyMatch() {
+  // 切断済みソケットを掃除
+  for (let i = partyQueue.length - 1; i >= 0; i--) {
+    if (partyQueue[i].readyState !== partyQueue[i].OPEN) partyQueue.splice(i, 1);
+  }
+  if (partyQueue.length >= PARTY_SIZE) {
+    formParty(partyQueue.splice(0, PARTY_SIZE));
+    notifyPartyWaiting();
+    return;
+  }
+  if (partyQueue.length >= 2) {
+    const first = partyQueue[0]._naoki.partySince || 0;
+    if (Date.now() - first >= PARTY_WAIT_MS) {
+      formParty(partyQueue.splice(0, partyQueue.length));
+    }
+  }
+}
+// 待ち時間によるパーティ成立を定期的に評価する
+setInterval(tryPartyMatch, 1000);
+
 const httpServer = http.createServer((req, res) => {
   if (req.method === 'GET' && (req.url === '/' || req.url === '/health')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, service: 'naoki-relay', rooms: rooms.size, queue: matchQueue.length }));
+    res.end(JSON.stringify({ ok: true, service: 'naoki-relay', rooms: rooms.size, queue: matchQueue.length, partyQueue: partyQueue.length }));
     return;
   }
   res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -173,6 +222,19 @@ wss.on('connection', (ws) => {
         if (!matchQueue.includes(ws)) matchQueue.push(ws);
         send(ws, { type: 'queued', position: matchQueue.indexOf(ws) + 1 });
         tryMatch();
+        break;
+      }
+
+      case 'queue_party': {
+        // パーティ用ランダムマッチ待機キューへ入る（対戦用キューとは分離、最大4人で成立）
+        if (ws._naoki.room) { send(ws, { type: 'error', message: 'already in a room' }); return; }
+        if (!partyQueue.includes(ws)) {
+          ws._naoki.partySince = Date.now();
+          partyQueue.push(ws);
+        }
+        send(ws, { type: 'queued_party', waiting: partyQueue.length, position: partyQueue.indexOf(ws) + 1 });
+        notifyPartyWaiting();
+        tryPartyMatch();
         break;
       }
 
