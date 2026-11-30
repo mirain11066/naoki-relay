@@ -73,10 +73,10 @@ npm run test:match # ランダムマッチの検証（キュー→マッチ成�
 
 | 方向 | 形式 | 説明 |
 |---|---|---|
-| C→S | `{ "type": "create", "room": "<ルームコード>" }` | 部屋を作る。成功すると自分に `created` が返る。同じコードの部屋が使用中の場合は `error` |
-| S→C | `{ "type": "created", "room": "<コード>", "peerId": "<自分のID>" }` | 部屋作成の成功通知 |
+| C→S | `{ "type": "create", "room": "<ルームコード>", "max": 4 }` | 部屋を作る。`max` で上限人数を2〜4で指定できる（未指定は2＝対戦用。4は酒場マルチプレイ用）。成功すると自分に `created` が返る。同じコードの部屋が使用中の場合は `error` |
+| S→C | `{ "type": "created", "room": "<コード>", "peerId": "<自分のID>", "max": 4 }` | 部屋作成の成功通知（`max` はその部屋の上限人数） |
 | C→S | `{ "type": "join", "room": "<ルームコード>" }` | 部屋に入る。部屋が無い・満室の場合は `error` |
-| S→C | `{ "type": "joined", "room": "<コード>", "peerId": "<自分のID>" }` | 参加の成功通知 |
+| S→C | `{ "type": "joined", "room": "<コード>", "peerId": "<自分のID>", "max": 4, "members": 2 }` | 参加の成功通知（`max` は部屋の上限、`members` は参加後の人数） |
 | S→C | `{ "type": "peer_joined", "room": "<コード>", "peerId": "<相手のID>" }` | 既存メンバーへの参加通知 |
 
 流れ: 片方が `create` → もう片方が同じコードで `join` → 以後は `relay` で対戦データをやり取りします。

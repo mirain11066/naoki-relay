@@ -11,10 +11,15 @@ const http = require('http');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 8080;
+// 部屋の上限人数。既定は2人（タイマン対戦用）。
+// 部屋を作るときに create の max で 2〜4人を指定できる（酒場マルチプレイ用）。
 const MAX_PER_ROOM = 2;
+const ROOM_CAP_LIMIT = 4;
 
 // rooms: Map<roomCode, Set<WebSocket>>
 const rooms = new Map();
+// roomCaps: Map<roomCode, number> 部屋ごとの上限人数
+const roomCaps = new Map();
 // ランダムマッチ待機キュー（接続中ソケットの配列、先入先出）
 const matchQueue = [];
 let autoRoomSeq = 1;
@@ -45,7 +50,7 @@ function leaveRoom(ws, { notifySelf = false } = {}) {
       send(peer, { type: 'peer_left', room, peerId: meta.id });
     }
     // 空になった部屋は自動で掃除
-    if (set.size === 0) rooms.delete(room);
+    if (set.size === 0) { rooms.delete(room); roomCaps.delete(room); }
   }
   meta.room = null;
   if (notifySelf) send(ws, { type: 'left', room });
@@ -67,6 +72,7 @@ function tryMatch() {
     const guest = matchQueue.shift();
     const room = 'auto-' + (autoRoomSeq++) + '-' + Math.random().toString(36).slice(2, 8);
     rooms.set(room, new Set([host, guest]));
+    roomCaps.set(room, MAX_PER_ROOM);
     host._naoki.room = room;
     guest._naoki.room = room;
     send(host, { type: 'matched', room, peerId: host._naoki.id, opponent: guest._naoki.id, host: true });
@@ -117,8 +123,13 @@ wss.on('connection', (ws) => {
         removeFromQueue(ws);
         leaveRoom(ws);
         rooms.set(room, new Set([ws]));
+        // 上限人数は create の max（2〜4、未指定は2）
+        let cap = parseInt(msg.max, 10);
+        if (!Number.isFinite(cap)) cap = MAX_PER_ROOM;
+        cap = Math.max(2, Math.min(ROOM_CAP_LIMIT, cap));
+        roomCaps.set(room, cap);
         ws._naoki.room = room;
-        send(ws, { type: 'created', room, peerId: ws._naoki.id });
+        send(ws, { type: 'created', room, peerId: ws._naoki.id, max: cap });
         break;
       }
 
@@ -127,12 +138,13 @@ wss.on('connection', (ws) => {
         if (!room) { send(ws, { type: 'error', message: 'room is required' }); return; }
         const set = rooms.get(room);
         if (!set) { send(ws, { type: 'error', message: 'room not found' }); return; }
-        if (set.size >= MAX_PER_ROOM) { send(ws, { type: 'error', message: 'room is full' }); return; }
+        const cap = roomCaps.get(room) || MAX_PER_ROOM;
+        if (set.size >= cap) { send(ws, { type: 'error', message: 'room is full' }); return; }
         removeFromQueue(ws);
         leaveRoom(ws);
         set.add(ws);
         ws._naoki.room = room;
-        send(ws, { type: 'joined', room, peerId: ws._naoki.id });
+        send(ws, { type: 'joined', room, peerId: ws._naoki.id, max: cap, members: set.size });
         // 既存メンバーへ参加を通知
         for (const peer of set) {
           if (peer !== ws) send(peer, { type: 'peer_joined', room, peerId: ws._naoki.id });
